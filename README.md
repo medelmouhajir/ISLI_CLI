@@ -31,19 +31,22 @@ ISLI pairs a **cloud Brain** (DeepSeek / GLM via OpenRouter) with a **local GPU 
   ollama pull granite4:tiny-h
   ```
 
-### 2. Install
+### 2. Install & Setup
+**Windows (PowerShell):**
+```powershell
+git clone <your-repo-url>
+cd ISLI_CLI_BETA
+.\scripts\install.ps1
+```
+**Linux / macOS:**
 ```bash
 git clone <your-repo-url>
 cd ISLI_CLI_BETA
-cargo install --path crates/isli-cli --force
+./scripts/install.sh
 ```
+Or run `cargo install --path crates/isli-cli --force && my-isli setup` directly.
 
-### 3. Configure
-Copy `config.example.toml` to `~/.isli/config.toml` (or set `OPENROUTER_API_KEY`):
-```bash
-mkdir -p ~/.isli
-cp config.example.toml ~/.isli/config.toml
-```
+The `my-isli setup` wizard validates your OpenRouter API key, lets you pick your Brain model, **inspects your GPU VRAM / RAM / Ollama** to recommend and pull the right local SLM, and writes `~/.isli/config.toml` (you can also run `my-isli setup --check` to preview hardware detection).
 
 ### 4. Run anywhere
 ```bash

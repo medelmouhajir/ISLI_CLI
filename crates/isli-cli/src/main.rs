@@ -1,6 +1,7 @@
+mod setup;
 mod ui;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use isli_core::agent::r#loop::{AgentEvent, AgentSession};
 use isli_core::brain::models::ModelCatalog;
 use isli_core::brain::openrouter::OpenRouterClient;
@@ -17,6 +18,9 @@ use tokio::sync::mpsc;
 #[derive(Parser)]
 #[command(name = "my-isli", version, about = "Token-efficient terminal coding agent")]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+
     /// Brain model alias (deepseek, deepseek-pro, glm, glm-flash) or full OpenRouter ID
     #[arg(short, long)]
     model: Option<String>,
@@ -42,6 +46,16 @@ struct Cli {
     resume: Option<String>,
 }
 
+#[derive(Subcommand)]
+enum Commands {
+    /// Interactive setup wizard (API key, Brain model, hardware check & SLM selection)
+    Setup {
+        /// Only detect hardware and print recommended SLM without writing config
+        #[arg(long)]
+        check: bool,
+    },
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
@@ -52,6 +66,10 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|_| std::env::current_dir().expect("cwd"));
 
     let mut cfg = Config::load(&workspace)?;
+    if let Some(Commands::Setup { check }) = cli.command {
+        return setup::run_setup_wizard(&cfg.brain.base_url, &cfg.worker.host, check).await;
+    }
+
     if let Some(m) = cli.model {
         cfg.brain.model = m;
     }
@@ -64,7 +82,18 @@ async fn main() -> anyhow::Result<()> {
         };
     }
 
-    let api_key = cfg.api_key()?.to_string();
+    let api_key = match cfg.api_key() {
+        Ok(k) => k.to_string(),
+        Err(e) => {
+            if cli.prompt.is_some() {
+                return Err(e);
+            }
+            println!("No OpenRouter API key configured yet. Launching `my-isli setup`...\n");
+            setup::run_setup_wizard(&cfg.brain.base_url, &cfg.worker.host, false).await?;
+            cfg = Config::load(&workspace)?;
+            cfg.api_key()?.to_string()
+        }
+    };
     let client = Arc::new(OpenRouterClient::new(&cfg.brain.base_url, api_key)?);
     let catalog = Arc::new(
         ModelCatalog::load_or_fetch(client.http(), &cfg.brain.base_url)
@@ -73,14 +102,18 @@ async fn main() -> anyhow::Result<()> {
     );
     let model = catalog.resolve(&cfg.brain.model);
 
-    let worker = OllamaWorker::new(
-        &cfg.worker.host,
-        &cfg.worker.model,
-        cfg.worker.num_ctx,
-        cfg.worker.think,
-    )
-    .ok()
-    .map(Arc::new);
+    let worker = if cfg.worker.model.trim().is_empty() {
+        None
+    } else {
+        OllamaWorker::new(
+            &cfg.worker.host,
+            &cfg.worker.model,
+            cfg.worker.num_ctx,
+            cfg.worker.think,
+        )
+        .ok()
+        .map(Arc::new)
+    };
 
     if let Some(ref w) = worker {
         if cli.prompt.is_none() {

@@ -1077,6 +1077,8 @@ dependencies = [
  "ignore",
  "isli-core",
  "ratatui",
+ "reqwest",
+ "serde",
  "serde_json",
  "tokio",
 ]

@@ -9,6 +9,7 @@ pub mod index;
 pub mod mcp;
 pub mod meter;
 pub mod session;
+pub mod setup;
 pub mod skills;
 pub mod tools;
 pub mod worker;
