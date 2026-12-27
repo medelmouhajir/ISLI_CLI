@@ -34,14 +34,14 @@ ISLI pairs a **cloud Brain** (DeepSeek / GLM via OpenRouter) with a **local GPU 
 ### 2. Install & Setup
 **Windows (PowerShell):**
 ```powershell
-git clone <your-repo-url>
-cd ISLI_CLI_BETA
+git clone https://github.com/medelmouhajir/ISLI_CLI.git
+cd ISLI_CLI
 .\scripts\install.ps1
 ```
 **Linux / macOS:**
 ```bash
-git clone <your-repo-url>
-cd ISLI_CLI_BETA
+git clone https://github.com/medelmouhajir/ISLI_CLI.git
+cd ISLI_CLI
 ./scripts/install.sh
 ```
 Or run `cargo install --path crates/isli-cli --force && my-isli setup` directly.
@@ -59,11 +59,14 @@ my-isli -p "explain this repo"
 ## Slash Commands
 `/help` · `/clear` · `/model <alias|id>` · `/mode <auto|ask|plan>` · `/context` · `/cost` · `/cache` · `/worker` · `/compact` · `/rewind [N|list]` · `/resume [id]` · `/skills` · `/mcp` · `/bg` · `/quit`
 
-## Benchmark (8 tasks on `fixtures/bench-repo`)
+## Benchmark (8 tasks on `fixtures/bench-repo` + local HTTP doc server)
 | Runner | Pass | Total Input | Cached (Hit%) | Uncached Input | Output | Total Cost | Total Time |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **`my-isli(deepseek)`** | **8/8** | **104,189** | **72,064 (69%)** | **32,125** | **4,517** | **$0.00334** | **56.2s** |
 | **`my-isli(glm-flash)`** | **8/8** | **161,255** | **141,760 (88%)** | **19,495** | **5,243** | **$0.02440** | **119.5s** |
+| **`agy`** *(default model)* | 7/8 | 383,765 | 231,727 (60%) | 152,038 | 7,428 | *(not reported)* | 273.9s |
+
+*Measured on Windows 11 (RTX 3060 12 GB, `granite4:tiny-h` local Worker). `my-isli` ran DeepSeek / GLM-Flash via OpenRouter; `agy` ran its default model. `agy` timed out at 92.1s on `t6_local_qa` while `my-isli` handled it locally in 1.1–1.3s for $0.00.*
 
 Run it yourself:
 ```bash
