@@ -167,8 +167,14 @@ mod tests {
         let mgr = Arc::new(Mutex::new(BgManager::default()));
         let out = exec_run(&mgr, dir.path(), &json!({ "command": "echo hello_bg" })).unwrap();
         assert!(out.contains("bg-1"));
-        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-        let st = exec_manage(&mgr, &json!({ "action": "status", "id": "bg-1" })).unwrap();
-        assert!(st.contains("hello_bg"));
+        let mut st = String::new();
+        for _ in 0..100 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            st = exec_manage(&mgr, &json!({ "action": "status", "id": "bg-1" })).unwrap();
+            if st.contains("hello_bg") {
+                break;
+            }
+        }
+        assert!(st.contains("hello_bg"), "got: {st}");
     }
 }
