@@ -32,6 +32,9 @@ ISLI pairs a **cloud Brain** (DeepSeek / GLM via OpenRouter) with a **local GPU 
   ```
 
 ### 2. Install & Setup
+**Option A — Prebuilt binaries:** download the latest archive from [GitHub Releases](https://github.com/medelmouhajir/ISLI_CLI/releases), put `my-isli` on your `PATH`, and run `my-isli setup`.
+
+**Option B — Build from source:**
 **Windows (PowerShell):**
 ```powershell
 git clone https://github.com/medelmouhajir/ISLI_CLI.git
