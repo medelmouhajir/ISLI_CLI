@@ -1,0 +1,18 @@
+[package]
+name = "isli-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "my-isli"
+path = "src/main.rs"
+
+[dependencies]
+isli-core = { path = "../isli-core" }
+tokio.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true
+clap.workspace = true
+ignore.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true

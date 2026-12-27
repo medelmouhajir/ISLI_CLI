@@ -1,0 +1,30 @@
+# Copy to ~/.isli/config.toml (global) or .isli/config.toml (per-project)
+
+[brain]
+# Or set OPENROUTER_API_KEY in your environment
+api_key = "sk-or-v1-REPLACE_ME"
+model = "deepseek"            # deepseek | deepseek-pro | glm | glm-flash | <openrouter-id>
+reasoning_effort = "medium"   # low | medium | high
+
+[worker]
+host = "http://127.0.0.1:11434"
+model = "granite4:tiny-h"     # or qwen3.5:9b / qwen3.5:4b
+num_ctx = 131072
+job_input_budget = 32768
+think = false
+
+[budgets]
+compress_above = 1500
+context_pack = 2000
+compact_at = 0.6
+
+[auto]
+mode = "auto"                 # auto | ask | plan
+route_local_simple = true
+allow_workspace_writes = true
+
+# Optional hooks:
+# [[hooks]]
+# event = "post_tool_use"
+# tool = "edit"
+# command = "cargo fmt --check"
