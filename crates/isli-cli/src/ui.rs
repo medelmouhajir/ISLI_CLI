@@ -10,10 +10,10 @@ use isli_core::config::AutoMode;
 use isli_core::session::store::SessionStore;
 use isli_core::skills::{discover_skills, load_custom_command, load_skill_body};
 use ratatui::backend::CrosstermBackend;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph, Wrap};
 use ratatui::Terminal;
 use std::io;
 use std::path::Path;
@@ -155,19 +155,44 @@ async fn tui_loop(
         }
 
         let active_session = session_slot.as_ref();
-        let header_text = if let Some(s) = active_session {
+        let (header_line, current_mode) = if let Some(s) = active_session {
             let saved = s.meter.tokens_saved_by_filter + s.meter.tokens_saved_by_dedupe;
-            format!(
-                " ISLI | {} | {:?} | Cache: {:.0}% | Saved: ~{}t | ${:.4} {}",
-                s.model.id,
-                s.mode,
-                s.meter.last_cache_hit_ratio() * 100.0,
-                saved,
-                s.meter.total_cost_usd(),
-                if running { "[running - Esc]" } else { "" }
-            )
+            let worker_label = s
+                .worker
+                .as_ref()
+                .map(|w| w.model.as_str())
+                .unwrap_or("off");
+            let cwd_label = format_cwd(&s.workspace, 32);
+            let run_tag = if running { " [running]" } else { "" };
+            let line = Line::from(vec![
+                Span::styled(" ◆ ISLI ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+                Span::styled("│ ", Style::default().fg(Color::DarkGray)),
+                Span::styled(s.model.id.clone(), Style::default().fg(Color::White)),
+                Span::styled(" │ ", Style::default().fg(Color::DarkGray)),
+                Span::styled(worker_label.to_string(), Style::default().fg(Color::Green)),
+                Span::styled(" │ ", Style::default().fg(Color::DarkGray)),
+                Span::styled(cwd_label, Style::default().fg(Color::Yellow)),
+                Span::styled(" │ ", Style::default().fg(Color::DarkGray)),
+                Span::styled(
+                    format!(
+                        "Cache {:.0}% · Saved ~{}t · ${:.4}{}",
+                        s.meter.last_cache_hit_ratio() * 100.0,
+                        saved,
+                        s.meter.total_cost_usd(),
+                        run_tag
+                    ),
+                    Style::default().fg(Color::Gray),
+                ),
+            ]);
+            (line, s.mode)
         } else {
-            " ISLI | running... (Esc to interrupt)".to_string()
+            (
+                Line::from(Span::styled(
+                    " ◆ ISLI │ working... (Esc to interrupt)",
+                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                )),
+                AutoMode::Auto,
+            )
         };
 
         let at_matches: Vec<&String> = if !running {
@@ -196,11 +221,12 @@ async fn tui_loop(
                     Constraint::Length(1),
                     Constraint::Min(5),
                     Constraint::Length(input_lines + 2),
+                    Constraint::Length(1),
                 ])
                 .split(f.area());
 
-            let header = Paragraph::new(header_text)
-                .style(Style::default().bg(Color::Blue).fg(Color::White).add_modifier(Modifier::BOLD));
+            let header = Paragraph::new(header_line)
+                .style(Style::default().bg(Color::Rgb(30, 34, 42)));
             f.render_widget(header, chunks[0]);
 
             let rendered: Vec<Line> = lines
@@ -219,27 +245,68 @@ async fn tui_loop(
             let effective_scroll = max_scroll.saturating_sub(scroll_offset);
 
             let transcript = Paragraph::new(rendered)
-                .block(Block::default().borders(Borders::ALL).title("Transcript"))
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_type(BorderType::Rounded)
+                        .border_style(Style::default().fg(Color::DarkGray))
+                        .title(" Transcript "),
+                )
                 .wrap(Wrap { trim: false })
                 .scroll((effective_scroll, 0));
             f.render_widget(transcript, chunks[1]);
 
-            let prompt_title = if running {
-                "Working..."
-            } else {
-                "Prompt (Enter send, Ctrl+J newline, @file, /help)"
+            // Bottom input row: [Mode badge] | [Prompt input]
+            let input_chunks = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Length(12), Constraint::Min(20)])
+                .split(chunks[2]);
+
+            let (mode_label, mode_color) = match current_mode {
+                AutoMode::Auto => ("AUTO", Color::Green),
+                AutoMode::Ask => ("ASK", Color::Yellow),
+                AutoMode::Plan => ("PLAN", Color::Magenta),
             };
-            let input_box = Paragraph::new(input.as_str())
+            let mode_box = Paragraph::new(Line::from(Span::styled(
+                format!(" {mode_label} "),
+                Style::default().fg(mode_color).add_modifier(Modifier::BOLD),
+            )))
+            .alignment(Alignment::Center)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .border_style(Style::default().fg(mode_color))
+                    .title(" Mode "),
+            );
+            f.render_widget(mode_box, input_chunks[0]);
+
+            let prompt_title = if running { " Working... " } else { " Prompt " };
+            let prompt_border_color = if running { Color::Yellow } else { Color::Cyan };
+            let prompt_display = format!("❯ {input}");
+            let input_box = Paragraph::new(prompt_display)
                 .wrap(Wrap { trim: false })
-                .block(Block::default().borders(Borders::ALL).title(prompt_title));
-            f.render_widget(input_box, chunks[2]);
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_type(BorderType::Rounded)
+                        .border_style(Style::default().fg(prompt_border_color))
+                        .title(prompt_title),
+                );
+            f.render_widget(input_box, input_chunks[1]);
+
+            let footer = Paragraph::new(
+                " Enter send · Ctrl+J newline · Shift+Tab mode · @file · Esc stop · /help",
+            )
+            .style(Style::default().fg(Color::DarkGray));
+            f.render_widget(footer, chunks[3]);
 
             if !at_matches.is_empty() {
                 let h = (at_matches.len() as u16 + 2).min(10);
                 let popup_area = Rect {
-                    x: chunks[2].x + 1,
-                    y: chunks[2].y.saturating_sub(h),
-                    width: chunks[2].width.min(60),
+                    x: input_chunks[1].x + 1,
+                    y: input_chunks[1].y.saturating_sub(h),
+                    width: input_chunks[1].width.min(60),
                     height: h,
                 };
                 f.render_widget(Clear, popup_area);
@@ -255,8 +322,12 @@ async fn tui_loop(
                         ListItem::new(p.as_str()).style(style)
                     })
                     .collect();
-                let list = List::new(items)
-                    .block(Block::default().borders(Borders::ALL).title("@file (Tab to insert)"));
+                let list = List::new(items).block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_type(BorderType::Rounded)
+                        .title(" @file (Tab to insert) "),
+                );
                 f.render_widget(list, popup_area);
             }
 
@@ -303,6 +374,16 @@ async fn tui_loop(
 
                 if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
                     break;
+                }
+
+                if key.code == KeyCode::BackTab
+                    || (key.code == KeyCode::Tab && key.modifiers.contains(KeyModifiers::SHIFT))
+                {
+                    if let Some(s) = session_slot.as_mut() {
+                        s.mode = cycle_mode(s.mode);
+                        lines.push(UiLine::System(format!("Mode switched to {:?}", s.mode)));
+                    }
+                    continue;
                 }
 
                 // @file autocomplete navigation when open
@@ -670,6 +751,55 @@ fn handle_slash_command(cmd: &str, session: &mut AgentSession, catalog: &ModelCa
             .meter
             .format_context_report(session.context.system_tokens_estimate(), session.context.history().len()),
         other => format!("Unknown command: {other}. Type /help."),
+    }
+}
+
+fn format_cwd(workspace: &Path, max_len: usize) -> String {
+    let raw = workspace.to_string_lossy();
+    let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    if clean.chars().count() <= max_len {
+        return clean.to_string();
+    }
+    let tail: String = clean
+        .chars()
+        .rev()
+        .take(max_len.saturating_sub(3))
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    format!("...{tail}")
+}
+
+fn cycle_mode(mode: AutoMode) -> AutoMode {
+    match mode {
+        AutoMode::Auto => AutoMode::Ask,
+        AutoMode::Ask => AutoMode::Plan,
+        AutoMode::Plan => AutoMode::Auto,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shift_tab_cycles_all_three_modes() {
+        let m1 = cycle_mode(AutoMode::Auto);
+        assert_eq!(m1, AutoMode::Ask);
+        let m2 = cycle_mode(m1);
+        assert_eq!(m2, AutoMode::Plan);
+        let m3 = cycle_mode(m2);
+        assert_eq!(m3, AutoMode::Auto);
+    }
+
+    #[test]
+    fn formats_and_shortens_windows_unc_cwd() {
+        let p = Path::new(r"\\?\X:\Private\ISLI_CLI_BETA");
+        assert_eq!(format_cwd(p, 40), r"X:\Private\ISLI_CLI_BETA");
+        let short = format_cwd(p, 16);
+        assert!(short.starts_with("..."));
+        assert!(short.ends_with("ISLI_CLI_BETA"));
     }
 }
 
