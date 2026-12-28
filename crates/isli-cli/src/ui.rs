@@ -76,6 +76,79 @@ fn active_at_query(input: &str) -> Option<&str> {
     last_token.strip_prefix('@')
 }
 
+struct SlashCmdDef {
+    cmd: &'static str,
+    desc: &'static str,
+    takes_arg: bool,
+}
+
+const SLASH_COMMANDS: &[SlashCmdDef] = &[
+    SlashCmdDef { cmd: "/help", desc: "Show available commands", takes_arg: false },
+    SlashCmdDef { cmd: "/exit", desc: "Exit ISLI", takes_arg: false },
+    SlashCmdDef { cmd: "/quit", desc: "Exit ISLI", takes_arg: false },
+    SlashCmdDef { cmd: "/clear", desc: "Clear conversation history", takes_arg: false },
+    SlashCmdDef { cmd: "/model", desc: "Switch Brain model (deepseek, glm, ...)", takes_arg: true },
+    SlashCmdDef { cmd: "/mode", desc: "Set permission mode (auto|ask|plan)", takes_arg: true },
+    SlashCmdDef { cmd: "/context", desc: "Show token breakdown by category", takes_arg: false },
+    SlashCmdDef { cmd: "/cost", desc: "Show session token & USD cost", takes_arg: false },
+    SlashCmdDef { cmd: "/cache", desc: "Show L1 prompt cache hit ratio", takes_arg: false },
+    SlashCmdDef { cmd: "/worker", desc: "Check local GPU Worker VRAM status", takes_arg: false },
+    SlashCmdDef { cmd: "/compact", desc: "Compact older turns via local SLM", takes_arg: false },
+    SlashCmdDef { cmd: "/rewind", desc: "Rewind files & history to turn N", takes_arg: true },
+    SlashCmdDef { cmd: "/resume", desc: "List or resume saved JSONL session", takes_arg: true },
+    SlashCmdDef { cmd: "/skills", desc: "List discovered SKILL.md bundles", takes_arg: false },
+    SlashCmdDef { cmd: "/skill", desc: "Run a SKILL.md bundle on demand", takes_arg: true },
+    SlashCmdDef { cmd: "/mcp", desc: "Show deferred MCP tool count", takes_arg: false },
+    SlashCmdDef { cmd: "/bg", desc: "List background shell tasks", takes_arg: false },
+];
+
+fn collect_custom_commands(workspace: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    for dir in [
+        workspace.join(".isli").join("commands"),
+        workspace.join(".claude").join("commands"),
+    ] {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("md") {
+                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                    let cmd = format!("/{stem}");
+                    if !names.contains(&cmd) {
+                        names.push(cmd);
+                    }
+                }
+            }
+        }
+    }
+    names.sort();
+    names
+}
+
+fn matching_slash_commands(
+    input: &str,
+    custom_cmds: &[String],
+) -> Vec<(String, &'static str, bool)> {
+    if !input.starts_with('/') || input.contains(' ') || input.contains('\n') {
+        return vec![];
+    }
+    let lower = input.to_lowercase();
+    let mut matches: Vec<(String, &'static str, bool)> = SLASH_COMMANDS
+        .iter()
+        .filter(|c| c.cmd.starts_with(&lower))
+        .map(|c| (c.cmd.to_string(), c.desc, c.takes_arg))
+        .collect();
+    for c in custom_cmds {
+        if c.to_lowercase().starts_with(&lower) {
+            matches.push((c.clone(), "Custom command", false));
+        }
+    }
+    matches.truncate(10);
+    matches
+}
+
 async fn tui_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     session: &mut AgentSession,
@@ -89,7 +162,9 @@ async fn tui_loop(
     let mut input_history: Vec<String> = Vec::new();
     let mut history_cursor: Option<usize> = None;
     let mut at_selected: usize = 0;
+    let mut slash_selected: usize = 0;
     let mut workspace_files = collect_workspace_files(&session.workspace);
+    let custom_commands = collect_custom_commands(&session.workspace);
 
     let mut scroll_offset: u16 = 0;
     let mut running = false;
@@ -213,6 +288,15 @@ async fn tui_loop(
             at_selected = at_matches.len() - 1;
         }
 
+        let slash_matches = if !running && at_matches.is_empty() {
+            matching_slash_commands(&input, &custom_commands)
+        } else {
+            vec![]
+        };
+        if slash_selected >= slash_matches.len() && !slash_matches.is_empty() {
+            slash_selected = slash_matches.len() - 1;
+        }
+
         let input_lines = (input.matches('\n').count() as u16 + 1).clamp(1, 5);
         terminal.draw(|f| {
             let chunks = Layout::default()
@@ -329,6 +413,34 @@ async fn tui_loop(
                         .title(" @file (Tab to insert) "),
                 );
                 f.render_widget(list, popup_area);
+            } else if !slash_matches.is_empty() {
+                let h = (slash_matches.len() as u16 + 2).min(12);
+                let popup_area = Rect {
+                    x: input_chunks[1].x + 1,
+                    y: input_chunks[1].y.saturating_sub(h),
+                    width: input_chunks[1].width.min(64),
+                    height: h,
+                };
+                f.render_widget(Clear, popup_area);
+                let items: Vec<ListItem> = slash_matches
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (cmd, desc, _))| {
+                        let style = if i == slash_selected {
+                            Style::default().bg(Color::Blue).fg(Color::White)
+                        } else {
+                            Style::default()
+                        };
+                        ListItem::new(format!(" {cmd:<12} {desc}")).style(style)
+                    })
+                    .collect();
+                let list = List::new(items).block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_type(BorderType::Rounded)
+                        .title(" Commands (Tab to complete) "),
+                );
+                f.render_widget(list, popup_area);
             }
 
             if let Some(ref appr) = pending_approval {
@@ -356,7 +468,46 @@ async fn tui_loop(
                     continue;
                 }
                 if let Some(appr) = pending_approval.take() {
+                    // Slash-command autocomplete navigation when open
+                if !slash_matches.is_empty() && !running {
                     match key.code {
+                        KeyCode::Up => {
+                            slash_selected = slash_selected.saturating_sub(1);
+                            continue;
+                        }
+                        KeyCode::Down => {
+                            if slash_selected + 1 < slash_matches.len() {
+                                slash_selected += 1;
+                            }
+                            continue;
+                        }
+                        KeyCode::Tab => {
+                            if let Some((cmd, _, takes_arg)) = slash_matches.get(slash_selected) {
+                                input = if *takes_arg {
+                                    format!("{cmd} ")
+                                } else {
+                                    cmd.clone()
+                                };
+                            }
+                            slash_selected = 0;
+                            continue;
+                        }
+                        KeyCode::Enter if !slash_matches.iter().any(|(c, _, _)| c == input.trim()) => {
+                            if let Some((cmd, _, takes_arg)) = slash_matches.get(slash_selected) {
+                                input = if *takes_arg {
+                                    format!("{cmd} ")
+                                } else {
+                                    cmd.clone()
+                                };
+                            }
+                            slash_selected = 0;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+
+                match key.code {
                         KeyCode::Char('y') | KeyCode::Char('Y') => {
                             let _ = appr.reply.send(true);
                             continue;
@@ -388,7 +539,46 @@ async fn tui_loop(
 
                 // @file autocomplete navigation when open
                 if !at_matches.is_empty() && !running {
+                    // Slash-command autocomplete navigation when open
+                if !slash_matches.is_empty() && !running {
                     match key.code {
+                        KeyCode::Up => {
+                            slash_selected = slash_selected.saturating_sub(1);
+                            continue;
+                        }
+                        KeyCode::Down => {
+                            if slash_selected + 1 < slash_matches.len() {
+                                slash_selected += 1;
+                            }
+                            continue;
+                        }
+                        KeyCode::Tab => {
+                            if let Some((cmd, _, takes_arg)) = slash_matches.get(slash_selected) {
+                                input = if *takes_arg {
+                                    format!("{cmd} ")
+                                } else {
+                                    cmd.clone()
+                                };
+                            }
+                            slash_selected = 0;
+                            continue;
+                        }
+                        KeyCode::Enter if !slash_matches.iter().any(|(c, _, _)| c == input.trim()) => {
+                            if let Some((cmd, _, takes_arg)) = slash_matches.get(slash_selected) {
+                                input = if *takes_arg {
+                                    format!("{cmd} ")
+                                } else {
+                                    cmd.clone()
+                                };
+                            }
+                            slash_selected = 0;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+
+                match key.code {
                         KeyCode::Up => {
                             at_selected = at_selected.saturating_sub(1);
                             continue;
@@ -404,6 +594,45 @@ async fn tui_loop(
                                 replace_last_at_token(&mut input, chosen);
                             }
                             at_selected = 0;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+
+                // Slash-command autocomplete navigation when open
+                if !slash_matches.is_empty() && !running {
+                    match key.code {
+                        KeyCode::Up => {
+                            slash_selected = slash_selected.saturating_sub(1);
+                            continue;
+                        }
+                        KeyCode::Down => {
+                            if slash_selected + 1 < slash_matches.len() {
+                                slash_selected += 1;
+                            }
+                            continue;
+                        }
+                        KeyCode::Tab => {
+                            if let Some((cmd, _, takes_arg)) = slash_matches.get(slash_selected) {
+                                input = if *takes_arg {
+                                    format!("{cmd} ")
+                                } else {
+                                    cmd.clone()
+                                };
+                            }
+                            slash_selected = 0;
+                            continue;
+                        }
+                        KeyCode::Enter if !slash_matches.iter().any(|(c, _, _)| c == input.trim()) => {
+                            if let Some((cmd, _, takes_arg)) = slash_matches.get(slash_selected) {
+                                input = if *takes_arg {
+                                    format!("{cmd} ")
+                                } else {
+                                    cmd.clone()
+                                };
+                            }
+                            slash_selected = 0;
                             continue;
                         }
                         _ => {}
@@ -800,6 +1029,18 @@ mod tests {
         let short = format_cwd(p, 16);
         assert!(short.starts_with("..."));
         assert!(short.ends_with("ISLI_CLI_BETA"));
+    }
+
+    #[test]
+    fn matches_slash_command_prefixes() {
+        let custom = vec!["/deploy".to_string()];
+        let m = matching_slash_commands("/ex", &custom);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].0, "/exit");
+        let m2 = matching_slash_commands("/dep", &custom);
+        assert_eq!(m2.len(), 1);
+        assert_eq!(m2[0].0, "/deploy");
+        assert!(matching_slash_commands("/model deep", &custom).is_empty());
     }
 }
 
